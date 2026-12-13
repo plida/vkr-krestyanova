@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>ЛР 3 — диаграммы</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: Segoe UI, Arial, sans-serif; background: #fff; color: #1f2933; margin: 0; padding: 16px 24px; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  h2 { font-size: 16px; margin: 28px 0 8px; border-bottom: 1px solid #d5dbe1; padding-bottom: 4px; }
+  #status { padding: 8px 12px; border-radius: 6px; font-size: 14px; margin-bottom: 8px; }
+  #status.ok { background: #e8f6ec; border: 1px solid #2e7d32; }
+  #status.bad { background: #fde8e8; border: 1px solid #c0392b; }
+  .diagram { overflow-x: auto; border: 1px solid #e3e8ee; border-radius: 6px; padding: 8px; }
+  .legend { font-size: 13px; color: #52606d; }
+  pre.err { color: #c0392b; white-space: pre-wrap; font-size: 12px; }
+  .bar { margin: 0 0 6px; }
+  .bar button { font-size: 13px; padding: 4px 10px; margin-right: 6px; border: 1px solid #9aa5b1; border-radius: 4px; background: #f5f7fa; cursor: pointer; }
+  .bar button:hover { background: #e4e9ef; }
+</style>
+</head>
+<body>
+<h1>ЛР 3. Диаграммы к отчёту</h1>
+<div id="status">Проверка…</div>
+<p class="legend">Красным выделены ручные операции, зелёным — автоматические.</p>
+<div id="out"></div>
+
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11.17.2/dist/mermaid.min.js" integrity="sha384-EOXBFmc3gx5mb+vn0vPvvGqACToJD24hhacX5Yx+8NUUQrHIle/Qi5Bg9o3zKwW2" crossorigin="anonymous"></script>
+<script>
+const D = [];
+
+D.push({ title: "4.1. UML: диаграмма развёртывания (Д-1)", src: `
+flowchart TB
+  V["Посетитель сайта"]
+  A["Администратор и разработчик"]
+  subgraph VPS["VPS: публичная и резервная площадка"]
+    PX["Обратный прокси<br/>проверка доступности основной площадки"]
+    SB["Резервная копия сайта<br/>веб-приложение и реплика БД"]
+    MON["Мониторинг, оповещения<br/>и журнал событий"]
+    BK[("Хранилище копий<br/>вне домашнего сервера")]
+  end
+  subgraph HOME["Домашний сервер: основная площадка, Docker Compose"]
+    subgraph PROD["Окружение prod: health-checks, restart unless-stopped"]
+      WEB["Веб-приложение"]
+      AUTH["Сервис аутентификации"]
+      SRCH["Поиск"]
+      DB[("СУБД PostgreSQL")]
+    end
+    DEV["Окружение dev"]
+    GL["GitLab self-managed<br/>репозиторий кода и конфигурации,<br/>защищённые переменные для секретов"]
+    RN["GitLab Runner"]
+  end
+  V -->|"HTTPS"| PX
+  PX -->|"туннель, штатный режим"| WEB
+  PX -.->|"при недоступности основной площадки"| SB
+  WEB --> AUTH
+  WEB --> SRCH
+  WEB --> DB
+  DB -->|"репликация данных"| SB
+  A -->|"HTTPS, SSH по ключам"| GL
+  GL -->|"задания пайплайна"| RN
+  RN -->|"деплой"| PROD
+  RN -->|"деплой"| DEV
+  RN -->|"деплой копии"| SB
+  DB -->|"резервные копии БД"| BK
+  GL -->|"резервные копии GitLab"| BK
+  MON -->|"проверки состояния, сбор метрик и журналов"| PROD
+  MON -->|"оповещения"| A
+`});
+
+D.push({ title: "4.2. UML: диаграмма последовательности — отказ и возврат (Д-2)", src: `
+sequenceDiagram
+  autonumber
+  actor V as Посетитель
+  participant P as Прокси на VPS
+  participant M as Мониторинг на VPS
+  participant H as Домашний сервер
+  participant S as Резервная копия на VPS
+  actor A as Администратор
+  loop Штатный режим
+    M->>H: Проверка доступности через туннель
+    H-->>M: Состояние сервисов
+  end
+  Note over H: Отказ электропитания или канала
+  M-xH: Проверка без ответа, повтор до порога
+  M->>M: Журнал — время обнаружения
+  M->>S: Проверка готовности копии сайта и данных
+  S-->>M: Копия готова, возраст данных
+  M->>P: Переключить трафик на резервную копию
+  M->>A: Оповещение о переключении
+  M->>M: Журнал — время переключения
+  V->>P: Запрос страницы
+  P->>S: Запрос
+  S-->>P: Ответ
+  P-->>V: Страница сайта
+  Note over H: Питание или канал восстановлены
+  M->>H: Проверка доступности
+  H-->>M: Доступен
+  M->>M: Журнал — время восстановления домашнего сервера
+  M->>A: Оповещение — домашний сервер доступен
+  A->>H: Синхронизация данных, накопленных на VPS
+  A->>M: Подтверждение возврата
+  M->>P: Вернуть трафик на домашний сервер
+  M->>M: Журнал — время возврата
+`});
+
+D.push({ title: "4.3. ER-модель журнала эксплуатации и замеров (Д-3)", src: `
+erDiagram
+  ENVIRONMENT ||--o{ DEPLOYMENT : "принимает"
+  HOST ||--o{ DEPLOYMENT : "размещает"
+  HOST ||--o{ INCIDENT : "отдаёт сайт во время"
+  RELEASE ||--o{ DEPLOYMENT : "выкладывается"
+  ACCOUNT ||--o{ DEPLOYMENT : "инициирует"
+  DEPLOYMENT |o--o| DEPLOYMENT : "откат к предыдущему"
+  ACCOUNT ||--o{ AUDIT_RECORD : "совершает"
+  BACKUP ||--o{ RESTORE : "используется в"
+  FAILURE_TYPE ||--o{ INCIDENT : "классифицирует"
+  INCIDENT ||--o{ MEASUREMENT : "имеет замеры"
+  INCIDENT |o--o{ RESTORE : "включает"
+
+  ENVIRONMENT {
+    int id PK
+    string name
+  }
+  HOST {
+    int id PK
+    string name
+    string role
+  }
+  RELEASE {
+    int id PK
+    string git_commit
+    string version_tag
+    datetime built_at
+    bool tests_passed
+  }
+  ACCOUNT {
+    int id PK
+    string login
+    string role
+  }
+  DEPLOYMENT {
+    int id PK
+    int release_id FK
+    int environment_id FK
+    int host_id FK
+    int account_id FK
+    int rollback_of FK
+    string kind
+    datetime started_at
+    datetime finished_at
+    string status
+  }
+  AUDIT_RECORD {
+    int id PK
+    int account_id FK
+    string action
+    string object
+    datetime created_at
+  }
+  BACKUP {
+    int id PK
+    string object_type
+    datetime created_at
+    string location
+    int size_bytes
+    datetime verified_at
+  }
+  RESTORE {
+    int id PK
+    int backup_id FK
+    int incident_id FK
+    datetime started_at
+    datetime finished_at
+    string result
+  }
+  FAILURE_TYPE {
+    int id PK
+    string name
+  }
+  INCIDENT {
+    int id PK
+    int failure_type_id FK
+    int served_from_host_id FK
+    string description
+    datetime occurred_at "отказ"
+    datetime detected_at "обнаружение"
+    datetime switched_at "переключение на VPS"
+    datetime recovered_at "дом снова доступен"
+    datetime returned_at "возврат на дом"
+  }
+  MEASUREMENT {
+    int id PK
+    int incident_id FK
+    string metric "например время переключения"
+    float value
+    string unit
+  }
+`});
+
+D.push({ title: "5.1. AS-IS: выпуск версии (Д-4)", src: `
+flowchart TB
+  A0(("Старт: нужно выпустить версию"))
+  A1["Подключиться к серверу по SSH"]
+  A2["Скопировать файлы и собрать вручную"]
+  A3["Перезапустить сервисы вручную"]
+  A4["Проверить сайт в браузере"]
+  G1{"Сайт работает?"}
+  A5["Вернуть прежние файлы вручную, по памяти или из локальной копии"]
+  AE(("Версия выпущена"))
+  N1["Действия нигде не фиксируются"]
+  A0 --> A1 --> A2 --> A3 --> A4 --> G1
+  G1 -->|"да"| AE
+  G1 -->|"нет"| A5
+  A5 --> A3
+  A3 -.-> N1
+  classDef manual fill:#fde8e8,stroke:#c0392b,color:#1f2933
+  class A1,A2,A3,A4,A5 manual
+`});
+
+D.push({ title: "5.2. TO-BE: выпуск версии (Д-5)", src: `
+flowchart TB
+  T0(("Старт: изменение готово"))
+  T1["Администратор: отправить изменение в GitLab"]
+  T2["GitLab: сборка образов"]
+  T3["GitLab: автоматические тесты"]
+  G1{"Тесты пройдены?"}
+  T3a["GitLab: оповестить об ошибке"]
+  T4["GitLab: деплой в dev и проверка"]
+  T5["Администратор: подтвердить выпуск в prod"]
+  T6["GitLab: деплой в prod на домашний сервер"]
+  G2{"Проверка состояния пройдена?"}
+  T7["GitLab: деплой копии на VPS"]
+  G3{"Проверка состояния пройдена?"}
+  T8["GitLab: запись в журнал — версия, время, автор"]
+  R1["GitLab: автоматический откат на затронутых площадках"]
+  R2["GitLab: запись в журнал и оповещение"]
+  E1(("Выпуск остановлен"))
+  E2(("Версия выпущена"))
+  E3(("Выпуск отменён, версия прежняя"))
+  T0 --> T1 --> T2 --> T3 --> G1
+  G1 -->|"нет"| T3a --> E1
+  G1 -->|"да"| T4 --> T5 --> T6 --> G2
+  G2 -->|"да"| T7 --> G3
+  G2 -->|"нет"| R1
+  G3 -->|"да"| T8 --> E2
+  G3 -->|"нет"| R1
+  R1 --> R2 --> E3
+  classDef manual fill:#fde8e8,stroke:#c0392b,color:#1f2933
+  classDef auto fill:#e8f6ec,stroke:#2e7d32,color:#1f2933
+  class T1,T5 manual
+  class T2,T3,T3a,T4,T6,T7,T8,R1,R2 auto
+`});
+
+D.push({ title: "5.3. AS-IS: реакция на отказ (Д-6)", src: `
+flowchart TB
+  S0(("Старт: сбой"))
+  V1["Посетитель: сайт не открывается"]
+  A1["Администратор: узнать о проблеме случайно или по сообщению пользователя"]
+  A2["Администратор: выяснить причину вручную"]
+  G1{"Причина?"}
+  A3["Администратор: ждать возвращения питания или канала"]
+  A4["Администратор: перезапустить сервис вручную"]
+  G2{"Данные повреждены?"}
+  A6["Администратор: найти копию и восстановить вручную"]
+  A5["Администратор: проверить сайт в браузере"]
+  E(("Сайт снова доступен"))
+  S0 --> V1 --> A1 --> A2 --> G1
+  G1 -->|"питание или канал"| A3 --> A5
+  G1 -->|"сбой сервиса"| A4 --> G2
+  G2 -->|"нет"| A5
+  G2 -->|"да"| A6 --> A5
+  A5 --> E
+  classDef manual fill:#fde8e8,stroke:#c0392b,color:#1f2933
+  class A1,A2,A3,A4,A5,A6 manual
+`});
+
+D.push({ title: "5.4. TO-BE: реакция на отказ (Д-7)", src: `
+flowchart TB
+  S0(("Старт: домашний сервер недоступен"))
+  M1["Мониторинг: проверка доступности не проходит"]
+  G1{"Порог неудачных проверок достигнут?"}
+  M2["Мониторинг: записать время обнаружения, оповестить администратора"]
+  G2{"Копия сайта на VPS готова?"}
+  A0["Администратор: ручное вмешательство"]
+  P1["Прокси: переключить трафик на копию на VPS"]
+  V1["Посетитель получает сайт с VPS"]
+  M3["Мониторинг: записать время переключения"]
+  A1["Администратор: восстановить питание, канал или оборудование"]
+  M4["Мониторинг: проверка домашнего сервера проходит, записать время восстановления"]
+  A2["Администратор: синхронизировать данные, накопленные на VPS"]
+  A3["Администратор: подтвердить возврат"]
+  P2["Прокси: вернуть трафик на домашний сервер"]
+  M5["Мониторинг: записать время возврата"]
+  E1(("Сайт недоступен, нужно вмешательство"))
+  E2(("Штатный режим восстановлен"))
+  S0 --> M1 --> G1
+  G1 -->|"нет, повтор"| M1
+  G1 -->|"да"| M2 --> G2
+  G2 -->|"нет"| A0 --> E1
+  G2 -->|"да"| P1 --> M3 --> A1 --> M4 --> A2 --> A3 --> P2 --> M5 --> E2
+  P1 -.-> V1
+  classDef manual fill:#fde8e8,stroke:#c0392b,color:#1f2933
+  classDef auto fill:#e8f6ec,stroke:#2e7d32,color:#1f2933
+  class A0,A1,A2,A3 manual
+  class M1,M2,M3,M4,M5,P1,P2 auto
+`});
+
+function svgText(box) {
+  const svg = box.querySelector("svg");
+  const c = svg.cloneNode(true);
+  c.setAttribute("xmlns", "http://www.w3.org/2000/svg");
+  const vb = svg.viewBox.baseVal;
+  const w = vb && vb.width ? vb.width : svg.getBoundingClientRect().width;
+  const h = vb && vb.height ? vb.height : svg.getBoundingClientRect().height;
+  c.setAttribute("width", w);
+  c.setAttribute("height", h);
+  c.style.maxWidth = "none";
+  return { text: new XMLSerializer().serializeToString(c), w: w, h: h };
+}
+function download(href, filename) {
+  const a = document.createElement("a");
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+}
+function say(msg) {
+  const s = document.getElementById("status");
+  s.className = "bad";
+  s.textContent = msg;
+}
+function saveSvg(box, name) {
+  try {
+    const o = svgText(box);
+    download("data:image/svg+xml;charset=utf-8," + encodeURIComponent(o.text), name + ".svg");
+  } catch (e) { say("Не удалось сохранить SVG: " + e.message); }
+}
+function savePng(box, name) {
+  try {
+    const o = svgText(box);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const k = 2;
+        const cv = document.createElement("canvas");
+        cv.width = Math.round(o.w * k);
+        cv.height = Math.round(o.h * k);
+        const ctx = cv.getContext("2d");
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(0, 0, cv.width, cv.height);
+        ctx.drawImage(img, 0, 0, cv.width, cv.height);
+        download(cv.toDataURL("image/png"), name + ".png");
+      } catch (e) { say("PNG не получилось (" + e.message + "). Используйте «Скачать SVG»."); }
+    };
+    img.onerror = () => say("PNG не получилось. Используйте «Скачать SVG».");
+    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(o.text);
+  } catch (e) { say("Не удалось сохранить PNG: " + e.message); }
+}
+
+(async () => {
+  mermaid.initialize({ startOnLoad: false, securityLevel: "strict", flowchart: { useMaxWidth: true } });
+  const out = document.getElementById("out");
+  const status = document.getElementById("status");
+  const errors = [];
+  let ok = 0;
+  const SHOW = null;
+  for (let i = 0; i < D.length; i++) {
+    if (SHOW && !SHOW.includes(i)) continue;
+    const d = D[i];
+    const h = document.createElement("h2");
+    h.textContent = d.title;
+    out.appendChild(h);
+    const box = document.createElement("div");
+    box.className = "diagram";
+    out.appendChild(box);
+    try {
+      await mermaid.parse(d.src);
+      const r = await mermaid.render("g" + i, d.src);
+      box.innerHTML = r.svg;
+      const bar = document.createElement("div");
+      bar.className = "bar";
+      const name = ["d1-deployment", "d2-sequence-failover", "d3-er-journal", "d4-asis-release", "d5-tobe-release", "d6-asis-failure", "d7-tobe-failure"][i];
+      const b1 = document.createElement("button");
+      b1.textContent = "Скачать SVG";
+      b1.onclick = () => saveSvg(box, name);
+      const b2 = document.createElement("button");
+      b2.textContent = "Скачать PNG";
+      b2.onclick = () => savePng(box, name);
+      bar.appendChild(b1);
+      bar.appendChild(b2);
+      out.insertBefore(bar, box);
+      ok++;
+    } catch (e) {
+      errors.push(d.title + ": " + (e && e.message ? e.message : e));
+      const pre = document.createElement("pre");
+      pre.className = "err";
+      pre.textContent = String(e && e.message ? e.message : e);
+      box.appendChild(pre);
+    }
+  }
+  if (errors.length === 0) {
+    status.className = "ok";
+    status.textContent = "Проверка синтаксиса: все диаграммы (" + ok + " из " + D.length + ") построены без ошибок.";
+  } else {
+    status.className = "bad";
+    status.textContent = "Ошибки в " + errors.length + " из " + D.length + " диаграмм: " + errors.map(s => s.slice(0, 160)).join(" | ");
+  }
+})();
+</script>
+</body>
+</html>
